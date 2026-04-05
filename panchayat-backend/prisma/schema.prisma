@@ -1,0 +1,481 @@
+// Gram Panchayat - PostgreSQL Database Schema
+// ORM: Prisma  |  DB: PostgreSQL
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────
+// ENUMS
+// ─────────────────────────────────────────
+
+enum Role {
+  NAGRIK       // Regular citizen
+  WARD_MEMBER  // Ward panch
+  SECRETARY    // Panchayat secretary
+  SARPANCH     // Village head
+  ADMIN        // System admin
+}
+
+enum ComplaintStatus {
+  PENDING
+  ACKNOWLEDGED
+  IN_PROGRESS
+  RESOLVED
+  REJECTED
+}
+
+enum ComplaintCategory {
+  SADAK        // Road
+  PAANI        // Water
+  BIJLI        // Electricity
+  NALI         // Drainage
+  SAFAI        // Sanitation
+  RATION       // Ration/PDS
+  AAWAAS       // Housing
+  SHIKSHA      // Education
+  SWASTHYA     // Health
+  ANYA         // Other
+}
+
+enum DocumentType {
+  RULE_BOOK
+  SCHEME_INFO
+  BUDGET
+  MEETING_MINUTES
+  NOTICE
+  CIRCULAR
+  TENDER
+  OTHER
+}
+
+enum ApplicationStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  DISBURSED
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  OVERDUE
+  WAIVED
+}
+
+// ─────────────────────────────────────────
+// PANCHAYAT (Master table)
+// ─────────────────────────────────────────
+
+model Panchayat {
+  id          String   @id @default(cuid())
+  name        String
+  nameHindi   String
+  district    String
+  block       String
+  state       String   @default("Madhya Pradesh")
+  pincode     String
+  gramCode    String   @unique  // Government gram code
+  population  Int?
+  totalWards  Int      @default(1)
+  sarpanchName String?
+  contactPhone String?
+  contactEmail String?
+  address     String?
+  logoUrl     String?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  wards        Ward[]
+  users        User[]
+  complaints   Complaint[]
+  documents    Document[]
+  budgets      Budget[]
+  schemes      Scheme[]
+  notices      Notice[]
+  meetings     Meeting[]
+  taxes        Tax[]
+  applications SchemeApplication[]
+}
+
+// ─────────────────────────────────────────
+// WARD (Panchayat ke wards)
+// ─────────────────────────────────────────
+
+model Ward {
+  id          String    @id @default(cuid())
+  wardNumber  Int
+  wardName    String
+  population  Int?
+  panchayatId String
+  panchayat   Panchayat @relation(fields: [panchayatId], references: [id])
+  createdAt   DateTime  @default(now())
+
+  // Relations
+  users      User[]
+  complaints Complaint[]
+
+  @@unique([panchayatId, wardNumber])
+}
+
+// ─────────────────────────────────────────
+// USER (Nagrik + Officials)
+// ─────────────────────────────────────────
+
+model User {
+  id           String    @id @default(cuid())
+  phone        String    @unique   // Primary login identifier
+  name         String
+  nameHindi    String?
+  email        String?
+  aadhaarLast4 String?   // Last 4 digits only (privacy)
+  role         Role      @default(NAGRIK)
+  panchayatId  String
+  wardId       String?
+  isVerified   Boolean   @default(false)
+  isActive     Boolean   @default(true)
+  profilePicUrl String?
+  address      String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  lastLoginAt  DateTime?
+
+  // Relations
+  panchayat         Panchayat          @relation(fields: [panchayatId], references: [id])
+  ward              Ward?              @relation(fields: [wardId], references: [id])
+  complaints        Complaint[]        @relation("ComplaintSubmitter")
+  assignedComplaints Complaint[]       @relation("ComplaintAssignee")
+  comments          ComplaintComment[]
+  applications      SchemeApplication[]
+  taxes             Tax[]
+  otps              OTP[]
+  notifications     Notification[]
+  sessions          Session[]
+
+  @@index([phone])
+  @@index([panchayatId])
+}
+
+// ─────────────────────────────────────────
+// OTP (Phone authentication)
+// ─────────────────────────────────────────
+
+model OTP {
+  id        String   @id @default(cuid())
+  phone     String
+  code      String
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  expiresAt DateTime
+  used      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([phone])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([token])
+}
+
+// ─────────────────────────────────────────
+// COMPLAINT (Shikayat system)
+// ─────────────────────────────────────────
+
+model Complaint {
+  id           String            @id @default(cuid())
+  trackingId   String            @unique  // e.g. GPC-2024-001234
+  panchayatId  String
+  wardId       String?
+  submitterId  String
+  assigneeId   String?
+
+  // Content
+  title        String?
+  description  String
+  descriptionHindi String?
+  category     ComplaintCategory @default(ANYA)
+  status       ComplaintStatus   @default(PENDING)
+  priority     Int               @default(1)  // 1=low, 2=medium, 3=high, 4=emergency
+
+  // Voice recording
+  audioUrl     String?   // S3/Cloudinary URL
+  audioDuration Int?     // seconds
+  transcriptOriginal String?  // Raw transcript
+  transcriptHindi    String?  // Hindi version
+  transcriptEnglish  String?  // English version
+
+  // Location
+  latitude   Float?
+  longitude  Float?
+  locationDesc String?
+
+  // Media
+  imageUrls  String[]  // Array of image URLs
+  
+  // Resolution
+  resolvedAt    DateTime?
+  resolutionNote String?
+  
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  // Relations
+  panchayat  Panchayat          @relation(fields: [panchayatId], references: [id])
+  ward       Ward?              @relation(fields: [wardId], references: [id])
+  submitter  User               @relation("ComplaintSubmitter", fields: [submitterId], references: [id])
+  assignee   User?              @relation("ComplaintAssignee", fields: [assigneeId], references: [id])
+  comments   ComplaintComment[]
+  statusLogs ComplaintStatusLog[]
+
+  @@index([panchayatId, status])
+  @@index([trackingId])
+  @@index([submitterId])
+}
+
+model ComplaintComment {
+  id          String    @id @default(cuid())
+  complaintId String
+  userId      String
+  comment     String
+  isInternal  Boolean   @default(false)  // Only visible to officials
+  createdAt   DateTime  @default(now())
+
+  complaint   Complaint @relation(fields: [complaintId], references: [id])
+  user        User      @relation(fields: [userId], references: [id])
+}
+
+model ComplaintStatusLog {
+  id          String          @id @default(cuid())
+  complaintId String
+  fromStatus  ComplaintStatus?
+  toStatus    ComplaintStatus
+  note        String?
+  changedAt   DateTime        @default(now())
+
+  complaint   Complaint @relation(fields: [complaintId], references: [id])
+}
+
+// ─────────────────────────────────────────
+// DOCUMENT / RULE BOOK (AI knowledge base)
+// ─────────────────────────────────────────
+
+model Document {
+  id           String       @id @default(cuid())
+  panchayatId  String
+  title        String
+  titleHindi   String?
+  description  String?
+  type         DocumentType @default(OTHER)
+  fileUrl      String       // S3/Cloudinary URL
+  fileType     String       // pdf, docx, txt
+  fileSizeKb   Int?
+  isActive     Boolean      @default(true)  // Active = AI uses this
+  uploadedById String?
+  
+  // AI processing
+  isProcessed  Boolean      @default(false)
+  embeddingIds String[]     // Vector DB chunk IDs
+  processedAt  DateTime?
+  
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  panchayat    Panchayat    @relation(fields: [panchayatId], references: [id])
+
+  @@index([panchayatId, isActive])
+}
+
+// ─────────────────────────────────────────
+// BUDGET (Transparency)
+// ─────────────────────────────────────────
+
+model Budget {
+  id          String    @id @default(cuid())
+  panchayatId String
+  year        Int       // Financial year e.g. 2024
+  quarter     Int?      // 1-4
+  
+  // Income
+  taxIncome        Float @default(0)
+  grantCentral     Float @default(0)
+  grantState       Float @default(0)
+  otherIncome      Float @default(0)
+  
+  // Expense
+  salaries         Float @default(0)
+  infrastructure   Float @default(0)
+  schemes          Float @default(0)
+  maintenance      Float @default(0)
+  otherExpense     Float @default(0)
+  
+  notes       String?
+  approvedBy  String?
+  approvedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  panchayat   Panchayat @relation(fields: [panchayatId], references: [id])
+
+  @@unique([panchayatId, year, quarter])
+}
+
+// ─────────────────────────────────────────
+// SCHEME (Government yojana)
+// ─────────────────────────────────────────
+
+model Scheme {
+  id          String    @id @default(cuid())
+  panchayatId String
+  name        String
+  nameHindi   String?
+  description String?
+  category    String?   // housing, employment, health, etc.
+  eligibility String?
+  benefits    String?
+  documents   String?   // Required documents list
+  deadline    DateTime?
+  isActive    Boolean   @default(true)
+  sourceUrl   String?   // Government scheme URL
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  panchayat    Panchayat          @relation(fields: [panchayatId], references: [id])
+  applications SchemeApplication[]
+}
+
+model SchemeApplication {
+  id          String            @id @default(cuid())
+  schemeId    String
+  userId      String
+  panchayatId String
+  status      ApplicationStatus @default(SUBMITTED)
+  formData    Json              // Flexible form fields
+  documents   String[]          // Uploaded doc URLs
+  remarks     String?
+  reviewedBy  String?
+  reviewedAt  DateTime?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  scheme      Scheme      @relation(fields: [schemeId], references: [id])
+  user        User        @relation(fields: [userId], references: [id])
+  panchayat   Panchayat   @relation(fields: [panchayatId], references: [id])
+}
+
+// ─────────────────────────────────────────
+// TAX (Ghar / Property tax)
+// ─────────────────────────────────────────
+
+model Tax {
+  id          String        @id @default(cuid())
+  userId      String
+  panchayatId String
+  taxType     String        // property, water, professional
+  year        Int
+  amount      Float
+  penalty     Float         @default(0)
+  status      PaymentStatus @default(PENDING)
+  dueDate     DateTime?
+  paidAt      DateTime?
+  paymentRef  String?       // UPI/PayGov reference
+  receiptUrl  String?
+  createdAt   DateTime      @default(now())
+
+  user        User      @relation(fields: [userId], references: [id])
+  panchayat   Panchayat @relation(fields: [panchayatId], references: [id])
+
+  @@index([userId, status])
+}
+
+// ─────────────────────────────────────────
+// NOTICE (Soochana patta)
+// ─────────────────────────────────────────
+
+model Notice {
+  id          String    @id @default(cuid())
+  panchayatId String
+  title       String
+  titleHindi  String?
+  content     String
+  contentHindi String?
+  type        String    @default("GENERAL")  // GENERAL, TENDER, MEETING, EMERGENCY
+  publishedAt DateTime  @default(now())
+  expiresAt   DateTime?
+  attachmentUrl String?
+  createdAt   DateTime  @default(now())
+
+  panchayat   Panchayat @relation(fields: [panchayatId], references: [id])
+}
+
+// ─────────────────────────────────────────
+// MEETING (Gram Sabha)
+// ─────────────────────────────────────────
+
+model Meeting {
+  id          String    @id @default(cuid())
+  panchayatId String
+  title       String
+  agenda      String?
+  scheduledAt DateTime
+  venue       String?
+  minutesUrl  String?   // PDF of meeting minutes
+  attendees   Int?
+  status      String    @default("SCHEDULED")
+  createdAt   DateTime  @default(now())
+
+  panchayat   Panchayat @relation(fields: [panchayatId], references: [id])
+}
+
+// ─────────────────────────────────────────
+// NOTIFICATION (SMS + In-app)
+// ─────────────────────────────────────────
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  title     String
+  message   String
+  type      String   @default("INFO")  // INFO, COMPLAINT_UPDATE, PAYMENT, NOTICE
+  isRead    Boolean  @default(false)
+  metadata  Json?    // Extra data e.g. { complaintId: "xxx" }
+  sentSms   Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id])
+
+  @@index([userId, isRead])
+}
+
+// ─────────────────────────────────────────
+// AI CHAT LOG (For analytics)
+// ─────────────────────────────────────────
+
+model ChatLog {
+  id          String   @id @default(cuid())
+  panchayatId String
+  userId      String?
+  sessionId   String
+  question    String
+  answer      String
+  sourceDocIds String[] // Which documents were used
+  language    String   @default("hi")
+  helpful     Boolean? // User feedback
+  createdAt   DateTime @default(now())
+
+  @@index([panchayatId])
+}
